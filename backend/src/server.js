@@ -23,19 +23,25 @@ import { cleanText, normalizeEmail, normalizePhone, normalizeLinkedInUrl, makeWh
 
 const app = express()
 const server = createServer(app)
-const clientOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173'
+const normalizeOrigin = origin => String(origin || '').trim().replace(/\/+$/, '')
+const configuredOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
+  .split(',')
+  .map(normalizeOrigin)
+  .filter(Boolean)
 const allowedOrigins = new Set([
-  clientOrigin,
+  ...configuredOrigins,
   'http://localhost:5173',
   'http://127.0.0.1:5173',
   'http://localhost:4173',
   'http://127.0.0.1:4173',
-].filter(Boolean))
+])
 
 const allowOrigin = (origin, callback) => {
-  if (!origin || allowedOrigins.has(origin)) return callback(null, true)
+  if (!origin) return callback(null, true)
+  const normalized = normalizeOrigin(origin)
+  if (allowedOrigins.has(normalized)) return callback(null, true)
   try {
-    const { hostname } = new URL(origin)
+    const { hostname } = new URL(normalized)
     if (hostname === 'localhost' || hostname === '127.0.0.1') return callback(null, true)
   } catch {
     // fallback to reject non-local unknown origins
@@ -1288,7 +1294,7 @@ function scheduleDatabaseRecovery() {
 
 async function connectMongo() {
   if (mongoConnectPromise) return mongoConnectPromise
-  mongoConnectPromise = mongoose.connect(mongoUri).then(() => initializeDatabase()).catch(() => {
+  mongoConnectPromise = mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000 }).then(() => initializeDatabase()).catch(() => {
     dbReady = false
     jobs.setDatabaseAvailable(false)
     console.error('MongoDB connection attempt failed; connection details omitted.')
@@ -1300,3 +1306,13 @@ async function connectMongo() {
 const port = process.env.PORT || 4000
 const host = process.env.HOST || '0.0.0.0'
 server.listen(port, host, () => console.log(`LeadIntel API listening on http://${host}:${port}`))
+
+const shutdown = signal => {
+  console.log(`Received ${signal}; shutting down LeadIntel API gracefully.`)
+  server.close(() => {
+    mongoose.connection.close(false).finally(() => process.exit(0))
+  })
+  setTimeout(() => process.exit(1), 10000).unref()
+}
+process.once('SIGTERM', () => shutdown('SIGTERM'))
+process.once('SIGINT', () => shutdown('SIGINT'))

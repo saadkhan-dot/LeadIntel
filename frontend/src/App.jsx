@@ -6,7 +6,14 @@ import { LeadsView } from './components/LeadsView.jsx'
 import { CompaniesView } from './components/CompaniesView.jsx'
 import { CompanyDetailView } from './components/CompanyDetailView.jsx'
 
-const API = import.meta.env.VITE_API_URL || '/api'
+function resolveApiBase(rawUrl) {
+  const value = String(rawUrl || '').trim().replace(/\/+$/, '')
+  if (!value) return '/api'
+  const withProtocol = value.startsWith('/') || /^https?:\/\//i.test(value) ? value : `https://${value}`
+  return withProtocol.endsWith('/api') ? withProtocol : `${withProtocol}/api`
+}
+
+const API = resolveApiBase(import.meta.env.VITE_API_URL)
 const nav = [
   ['Dashboard', '◫'],
   ['Website Scanner', '◎'],
@@ -158,7 +165,7 @@ function App() {
         if (!stopped) setError('')
       } catch (e) {
         if (!stopped && e.name !== 'AbortError') {
-          setError(e.message === 'Failed to fetch' ? 'Unable to reach backend server (port 4000). Please verify the backend is running.' : e.message)
+          setError(e.message === 'Failed to fetch' ? 'Unable to reach the backend API server. Please verify the backend service is running.' : e.message)
         }
       } finally {
         inFlight = false
