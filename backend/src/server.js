@@ -23,28 +23,33 @@ import { cleanText, normalizeEmail, normalizePhone, normalizeLinkedInUrl, makeWh
 
 const app = express()
 const server = createServer(app)
+const isProduction = process.env.NODE_ENV === 'production'
 const normalizeOrigin = origin => String(origin || '').trim().replace(/\/+$/, '')
-const configuredOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
+const configuredOrigins = (process.env.CLIENT_ORIGIN || (isProduction ? '' : 'http://localhost:5173'))
   .split(',')
   .map(normalizeOrigin)
   .filter(Boolean)
 const allowedOrigins = new Set([
   ...configuredOrigins,
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:4173',
-  'http://127.0.0.1:4173',
+  ...(isProduction ? [] : [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:4173',
+    'http://127.0.0.1:4173',
+  ]),
 ])
 
 const allowOrigin = (origin, callback) => {
   if (!origin) return callback(null, true)
   const normalized = normalizeOrigin(origin)
   if (allowedOrigins.has(normalized)) return callback(null, true)
-  try {
-    const { hostname } = new URL(normalized)
-    if (hostname === 'localhost' || hostname === '127.0.0.1') return callback(null, true)
-  } catch {
-    // fallback to reject non-local unknown origins
+  if (!isProduction) {
+    try {
+      const { hostname } = new URL(normalized)
+      if (hostname === 'localhost' || hostname === '127.0.0.1') return callback(null, true)
+    } catch {
+      // fallback to reject non-local unknown origins
+    }
   }
   return callback(null, false)
 }

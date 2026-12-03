@@ -121,7 +121,7 @@ function App() {
   }
 
   useEffect(() => {
-    let stopped = false, timer, inFlight = false, shouldPoll = false, controller
+    let stopped = false, timer, inFlight = false, shouldPoll = false, controller, coldStartRetries = 0
     const load = async () => {
       if (stopped || inFlight) return
       inFlight = true
@@ -131,6 +131,9 @@ function App() {
         const healthResponse = await fetch(`${API}/health`, options)
         const healthData = await healthResponse.json()
         if (!stopped) setHealth(healthData)
+        if (!healthResponse.ok || healthData?.dbConnected === false) {
+          throw Error(healthData?.error || 'Backend is waking up and connecting to the database.')
+        }
 
         if (page === 'Dashboard' || page === 'Overview') {
           const [data, qData] = await Promise.all([request('/dashboard', options), request('/queue', options)])
@@ -162,10 +165,18 @@ function App() {
             if (!formTouched.current) setForm(old => ({ ...old, maxPages: config.defaultPageLimit, depth: config.crawlDepth }))
           }
         }
+        coldStartRetries = 0
         if (!stopped) setError('')
       } catch (e) {
         if (!stopped && e.name !== 'AbortError') {
-          setError(e.message === 'Failed to fetch' ? 'Unable to reach the backend API server. Please verify the backend service is running.' : e.message)
+          const isColdStartOrDb = e.message === 'Failed to fetch' || /waking up|database unavailable/i.test(e.message)
+          if (isColdStartOrDb && coldStartRetries < 15) {
+            coldStartRetries += 1
+            shouldPoll = true
+            setError('Waking backend server and connecting to database… retrying automatically.')
+          } else {
+            setError(e.message === 'Failed to fetch' ? 'Unable to reach the backend API server. Please verify the backend service is running.' : e.message)
+          }
         }
       } finally {
         inFlight = false
