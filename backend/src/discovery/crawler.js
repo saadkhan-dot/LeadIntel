@@ -1,6 +1,6 @@
 import * as cheerio from 'cheerio'
 import { discoverSitemaps } from './sitemaps.js'
-import { safeFetch } from './fetch.js'
+import { CrawlCancelledError, safeFetch } from './fetch.js'
 import { isPageUrl, normalizeUrl, sameHost } from './url.js'
 import { isAllowedByRobots, parseRobots } from './robots.js'
 import { discoverFeeds } from './feeds.js'
@@ -8,11 +8,11 @@ import { extractCandidates } from '../extraction/candidateExtractor.js'
 import { discoverPaginationUrls } from './pagination.js'
 
 export const sleepWithSignal = (ms, signal) => new Promise((resolve, reject) => {
-  if (signal?.aborted) return reject(new Error('Scan cancelled'))
+  if (signal?.aborted) return reject(new CrawlCancelledError())
   let settled = false
   const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort) }
   const finish = callback => { if (settled) return; settled = true; cleanup(); callback() }
-  const onAbort = () => finish(() => reject(new Error('Scan cancelled')))
+  const onAbort = () => finish(() => reject(new CrawlCancelledError()))
   const timer = setTimeout(() => finish(resolve), ms)
   signal?.addEventListener('abort', onAbort, { once: true })
   if (signal?.aborted) onAbort()
@@ -100,18 +100,22 @@ export class BuiltInDiscoveryAdapter {
     const policy = options.queryParameterPolicy || 'preserve'
     let lastRequestAt = 0, requestGate = Promise.resolve()
     const beforeRequest = async () => {
+      if (signal?.aborted) throw new CrawlCancelledError()
       let release
       const previous = requestGate
       requestGate = new Promise(resolve => { release = resolve })
       await previous
       try {
+        if (signal?.aborted) throw new CrawlCancelledError()
         const delayMs = Math.max(options.requestDelay * 1000, robots.crawlDelay * 1000)
         const wait = Math.max(0, delayMs - (Date.now() - lastRequestAt))
         if (wait) await sleepWithSignal(wait, signal)
+        if (signal?.aborted) throw new CrawlCancelledError()
         lastRequestAt = Date.now()
       } finally { release() }
     }
     const add = async (input, { source, sourceUrl, depth, feedMetadata = {} }) => {
+      if (signal?.aborted) throw new CrawlCancelledError()
       const url = normalizeUrl(input, siteUrl, policy)
       if (!url || !isPageUrl(url) || !sameHost(url, siteUrl) || visited.has(url) || blocked.has(url)) return false
       const priority = calculateUrlPriority({ url, source, depth })
@@ -167,15 +171,21 @@ export class BuiltInDiscoveryAdapter {
     await add(siteUrl, { source: 'seed', sourceUrl: '', depth: 0 })
 
     if (options.sitemapDiscovery) {
+      if (signal?.aborted) throw new CrawlCancelledError()
       await onStage('sitemaps')
       const maps = await discoverSitemaps(siteUrl, { signal, timeoutMs: options.requestTimeoutMs, log: onLog, sitemapUrls: robots.sitemaps, beforeRequest, allowLocalFixtures: options.allowLocalFixtures, limits })
+      if (signal?.aborted) throw new CrawlCancelledError()
       await onLog(`Sitemap discovery finished: ${maps.pages.length} unique page URLs from ${maps.attempted.length} sitemap sources`)
       if (maps.truncated) await onLog(`Sitemap discovery was incomplete (${maps.truncationReasons.join(', ')}); ${maps.remainingSources} source(s) remain.`)
       await onMetrics({ sitemapDiscovery: { complete: maps.complete, truncated: maps.truncated, sourceLimit: maps.sourceLimit, remainingSources: maps.remainingSources } })
-      for (const page of maps.pages) await add(page.url, { source: 'sitemap', sourceUrl: page.sourceUrl, depth: 0 })
+      for (const page of maps.pages) {
+        if (signal?.aborted) throw new CrawlCancelledError()
+        await add(page.url, { source: 'sitemap', sourceUrl: page.sourceUrl, depth: 0 })
+      }
     }
 
     if (options.feedDiscovery !== false) {
+      if (signal?.aborted) throw new CrawlCancelledError()
       await onStage('feeds')
       try {
         await beforeRequest()
@@ -309,25 +319,30 @@ export class BuiltInDiscoveryAdapter {
             const { candidates, parsed } = extractCandidates(html, { sourceUrl: item.url, contentType: response.headers.get('content-type') || '', extractedAt: new Date() })
             parsedResult = parsed
             for (const candidate of candidates) {
+              if (signal.aborted) break
               try { if (await onCandidate(candidate)) persistedCandidates++ }
               catch (error) {
                 extractionErrors++
                 await onLog(`Candidate persistence failed for ${new URL(item.url).origin} (${error.name || 'error'}).`)
               }
             }
+            if (signal.aborted) return
             await onMetrics({ extractionPagesProcessed: 1, candidatesFound: persistedCandidates, extractionErrors })
             await onLog(`Extraction processed page ${new URL(item.url).origin}; ${persistedCandidates} candidate(s) saved.`)
           } catch (error) {
+            if (signal.aborted) return
             extractionErrors++
             await onMetrics({ extractionErrors: 1 })
             await onLog(`Extraction failed for ${new URL(item.url).origin} (${error.name || 'error'}).`)
           }
           if (item.depth < options.maxDepth) {
+            if (signal.aborted) return
             const $ = cheerio.load(html)
 
             // 1. Prioritize discovered profile links from extracted candidates
             if (parsedResult?.entities) {
               for (const entity of parsedResult.entities) {
+                if (signal.aborted) return
                 const profUrl = entity.fields?.profile_url
                 if (profUrl && sameHost(profUrl, siteUrl) && isPageUrl(profUrl)) {
                   await add(profUrl, { source: 'profile', sourceUrl: item.url, depth: item.depth + 1 })
@@ -342,12 +357,14 @@ export class BuiltInDiscoveryAdapter {
                 maxPaginationPerDirectory: options.maxPaginationPerDirectory ?? 5,
               })
               for (const pagUrl of paginationUrls) {
+                if (signal.aborted) return
                 await add(pagUrl, { source: 'pagination', sourceUrl: item.url, depth: item.depth + 1 })
               }
             }
 
             // 3. General internal links discovery
             for (const element of $('a[href]').toArray()) {
+              if (signal.aborted) return
               const href = $(element).attr('href')
               const discovered = normalizeUrl(href, item.url, policy)
               if (discovered && sameHost(discovered, siteUrl) && isPageUrl(discovered)) {

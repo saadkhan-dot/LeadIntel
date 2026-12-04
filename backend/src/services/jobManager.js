@@ -241,9 +241,10 @@ export class ScanJobManager {
     } catch (error) { console.error('Scan queue error:', { reason: error.name || 'queue failure' }) }
     finally { this.pumping = false; if (this.queue.length && this.databaseAvailable) queueMicrotask(() => this.pump()) }
   }
-  async run(job, { claimed = false } = {}) {
-    const id = String(job._id), controller = new AbortController()
+  async run(job, { claimed = false, controller = new AbortController() } = {}) {
+    const id = String(job._id)
     this.running.add(id); this.controllers.set(id, controller)
+    if (this.cancelRequested.has(id) || job.cancellationRequested) controller.abort()
     let progress = { ...(job.progress || {}) }
     let writes = Promise.resolve()
     const serialized = fn => { writes = writes.then(fn); return writes }

@@ -1,6 +1,6 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser'
 import { normalizeUrl } from './url.js'
-import { ResponseLimitError, safeFetch } from './fetch.js'
+import { CrawlCancelledError, ResponseLimitError, safeFetch } from './fetch.js'
 
 const xmlParser = new XMLParser({ ignoreAttributes: false, removeNSPrefix: true, trimValues: true })
 const asArray = value => value == null ? [] : Array.isArray(value) ? value : [value]
@@ -33,16 +33,18 @@ export async function discoverSitemaps(siteUrl, { signal, timeoutMs, log = async
   let truncated = false, omittedSources = 0
   const truncationReasons = new Set()
   while (queue.length && visited.size < sourceLimit) {
-    if (signal?.aborted) throw new Error('Scan cancelled')
+    if (signal?.aborted) throw new CrawlCancelledError()
     const sitemapUrl = queue.shift()
     if (!sitemapUrl || visited.has(sitemapUrl)) continue
     visited.add(sitemapUrl); attempted.add(sitemapUrl)
     try {
       await log(`Fetching sitemap ${sitemapUrl}`)
       await beforeRequest()
+      if (signal?.aborted) throw new CrawlCancelledError()
       const response = await safeFetch(sitemapUrl, { signal, timeoutMs, maxXmlBytes, allowLocalFixtures, headers: { accept: 'application/xml,text/xml,*/*;q=0.2' } })
       if (!response.ok) { await log(`Sitemap returned HTTP ${response.status}: ${sitemapUrl}`); continue }
       const text = await response.text()
+      if (signal?.aborted) throw new CrawlCancelledError()
       const result = parseSitemapXml(text, sitemapUrl, { maxEntries, maxIndexChildren })
       if (result.truncated) {
         truncated = true
@@ -53,8 +55,12 @@ export async function discoverSitemaps(siteUrl, { signal, timeoutMs, log = async
       if (result.kind === 'index') {
         await log(`Sitemap index contains ${result.entryCount} child sitemaps; processing up to ${maxIndexChildren}`)
         omittedSources += Math.max(0, result.entryCount - result.urls.length)
-        for (const child of result.urls) if (!visited.has(child) && !queue.includes(child)) queue.push(child)
+        for (const child of result.urls) {
+          if (signal?.aborted) throw new CrawlCancelledError()
+          if (!visited.has(child) && !queue.includes(child)) queue.push(child)
+        }
       } else for (const url of result.urls) {
+        if (signal?.aborted) throw new CrawlCancelledError()
         if (pages.has(url)) continue
         if (pages.size >= maxQueuedUrls) { truncated = true; truncationReasons.add('url-queue-limit'); await log(`Sitemap URL queue limit reached (${maxQueuedUrls}); additional page URLs were not retained.`); break }
         pages.set(url, { url, sourceUrl: sitemapUrl })

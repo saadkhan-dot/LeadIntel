@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio'
 import { XMLParser, XMLValidator } from 'fast-xml-parser'
 import { normalizeUrl } from './url.js'
-import { safeFetch, ResponseLimitError } from './fetch.js'
+import { safeFetch, ResponseLimitError, CrawlCancelledError } from './fetch.js'
 
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', removeNSPrefix: true, trimValues: true })
 const array = value => value == null ? [] : Array.isArray(value) ? value : [value]
@@ -57,10 +57,12 @@ export async function discoverFeeds(siteUrl, homepageHtml, { signal, timeoutMs, 
   else {
     await log('No HTML feed links found; checking common feed paths')
     for (const path of commonPaths) {
+      if (signal?.aborted) throw new CrawlCancelledError()
       if (discovered.length >= maxFeeds) break
       const url = normalizeUrl(path, origin)
       if (!robotsRules(url) || discovered.includes(url)) continue
       await beforeRequest()
+      if (signal?.aborted) throw new CrawlCancelledError()
       try {
         const response = await safeFetch(url, { signal, timeoutMs, maxBytes, allowLocalFixtures, headers: { accept: 'application/rss+xml,application/atom+xml,application/feed+json,application/xml,text/xml;q=0.9,*/*;q=0.2' } })
         if (!response.ok || !/xml|rss|atom|feed\+json/i.test(response.headers.get('content-type') || '')) { await response.body?.cancel(); continue }
@@ -73,15 +75,17 @@ export async function discoverFeeds(siteUrl, homepageHtml, { signal, timeoutMs, 
   let entriesFound = 0, added = 0, duplicates = 0
   const seenGuid = new Set(), seenUrl = new Set()
   for (const feedUrl of discovered.slice(0, maxFeeds)) {
-    if (signal?.aborted) throw new Error('Scan cancelled')
+    if (signal?.aborted) throw new CrawlCancelledError()
     if (!robotsRules(feedUrl)) { await log(`Robots.txt disallows feed: ${feedUrl}`); continue }
     await beforeRequest()
+    if (signal?.aborted) throw new CrawlCancelledError()
     try {
       const response = await safeFetch(feedUrl, { signal, timeoutMs, maxBytes, allowLocalFixtures, headers: { accept: 'application/rss+xml,application/atom+xml,application/feed+json,application/xml,text/xml;q=0.9,*/*;q=0.2' } })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const parsed = parseFeed(await response.text(), response.url, { maxEntries })
       entriesFound += parsed.entryCount
       for (const entry of parsed.items) {
+        if (signal?.aborted) throw new CrawlCancelledError()
         if (!entry.url || new URL(entry.url).hostname !== new URL(siteUrl).hostname || !robotsRules(entry.url)) continue
         if ((entry.guid && seenGuid.has(entry.guid)) || seenUrl.has(entry.url)) { duplicates++; continue }
         if (entry.guid) seenGuid.add(entry.guid)

@@ -83,11 +83,21 @@ function requestOnce(url, addresses, { signal, timeoutMs, headers }) {
   })
 }
 
-export async function readLimited(response, maxBytes) {
+export async function readLimited(response, maxBytes, signal) {
+  if (signal?.aborted) {
+    response.destroy()
+    throw new CrawlCancelledError()
+  }
+  const onAbort = () => response.destroy(new CrawlCancelledError())
+  signal?.addEventListener('abort', onAbort, { once: true })
   const stream = decodedStream(response, response.headers['content-encoding'])
   const chunks = []; let size = 0
   try {
     for await (const chunk of stream) {
+      if (signal?.aborted) {
+        response.destroy()
+        throw new CrawlCancelledError()
+      }
       size += chunk.length
       if (size > maxBytes) {
         response.destroy()
@@ -97,7 +107,10 @@ export async function readLimited(response, maxBytes) {
     }
   } catch (error) {
     response.destroy()
+    if (signal?.aborted) throw new CrawlCancelledError()
     throw error
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
   }
   return Buffer.concat(chunks, size).toString('utf8')
 }
@@ -113,7 +126,7 @@ export async function safeFetch(input, { signal, timeoutMs = 10000, maxRedirects
     if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
       const location = response.headers.location
       response.resume()
-      if (!location) return wrapResponse(response, url, maxBytes || maxHtmlBytes)
+      if (!location) return wrapResponse(response, url, maxBytes || maxHtmlBytes, signal)
       if (redirects === maxRedirects) throw new Error('Too many redirects')
       let next
       try { next = new URL(location, url) } catch { throw new Error('Malformed redirect URL') }
@@ -123,19 +136,19 @@ export async function safeFetch(input, { signal, timeoutMs = 10000, maxRedirects
     }
     const contentType = response.headers['content-type'] || ''
     const limit = maxBytes || (/xml/i.test(contentType) ? maxXmlBytes : maxHtmlBytes)
-    return wrapResponse(response, url, limit)
+    return wrapResponse(response, url, limit, signal)
   }
   throw new Error('Too many redirects')
 }
 
-function wrapResponse(response, url, limit) {
+function wrapResponse(response, url, limit, signal) {
   let textPromise
   return {
     status: response.statusCode,
     ok: response.statusCode >= 200 && response.statusCode < 300,
     url: url.href,
     headers: { get: name => response.headers[String(name).toLowerCase()] || null },
-    text: () => textPromise ||= readLimited(response, limit),
+    text: () => textPromise ||= readLimited(response, limit, signal),
     body: { cancel: async () => { response.destroy() } },
   }
 }
