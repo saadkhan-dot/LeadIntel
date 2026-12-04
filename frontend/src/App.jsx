@@ -673,25 +673,25 @@ function App() {
                             <b>{active.progress?.urlsDiscovered || 0}</b>
                           </div>
                           <div>
-                            <small>Page requests attempted / successfully fetched</small>
+                            <small>Pages attempted / successfully fetched</small>
                             <b>{active.progress?.pagesAttempted || 0} / {active.progress?.pagesFetched || 0}</b>
                           </div>
                           <div>
-                            <small>Failed page requests</small>
-                            <b>{active.progress?.failedRequests || 0}</b>
+                            <small>Page limit / remaining</small>
+                            <b>{active.options?.maxPages || settings.defaultPageLimit || 100} / {Math.max(0, (active.options?.maxPages || settings.defaultPageLimit || 100) - (active.progress?.pagesAttempted || 0))} left</b>
                           </div>
                           <div>
-                            <small>HTML processed / candidates / extraction errors</small>
-                            <b>{active.progress?.extractionPagesProcessed || 0} / {active.progress?.candidatesFound || 0} / {active.progress?.extractionErrors || 0}</b>
+                            <small>Candidates extracted / errors</small>
+                            <b>{active.progress?.candidatesFound || 0} / {active.progress?.extractionErrors || 0}</b>
                           </div>
                         </div>
                         {progressPercent(active) !== null && (
                           <div className="crawl-progress">
                             <div>
-                              <span>Discovered URLs resolved</span>
-                              <b>{progressPercent(active)}%</b>
+                              <span>Page budget used ({active.progress?.pagesAttempted || 0} of {active.options?.maxPages || settings.defaultPageLimit || 100}) · Discovered URLs resolved</span>
+                              <b>{Math.min(100, Math.round(((active.progress?.pagesAttempted || 0) * 100) / Math.max(1, active.options?.maxPages || settings.defaultPageLimit || 100)))}% ({progressPercent(active)}%)</b>
                             </div>
-                            <progress max="100" value={progressPercent(active)} />
+                            <progress max="100" value={Math.min(100, Math.round(((active.progress?.pagesAttempted || 0) * 100) / Math.max(1, active.options?.maxPages || settings.defaultPageLimit || 100)))} />
                           </div>
                         )}
                         <div className="not-running">

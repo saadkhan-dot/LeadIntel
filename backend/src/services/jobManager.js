@@ -313,7 +313,39 @@ export class ScanJobManager {
       }
       if (upserted > 0) await persistProgress({ urlsDiscovered: (Number(progress.urlsDiscovered) || 0) + upserted })
     })
-    const onCandidate = candidate => serialized(() => persistCandidate({ CandidateRecordModel: this.CandidateRecord, ScanPageModel: this.ScanPage, scanJobId: job._id, candidate, syncCrm: false }))
+    const pageIdCache = new Map()
+    const resolvePageId = async sourceUrl => {
+      if (!sourceUrl) return null
+      if (pageIdCache.has(sourceUrl)) return pageIdCache.get(sourceUrl)
+      if (typeof this.ScanPage.findOne !== 'function') return null
+      const q = this.ScanPage.findOne({ scanId: job._id, normalizedUrl: sourceUrl })
+      const doc = typeof q?.select === 'function' ? await q.select('_id') : await q
+      if (doc?._id) pageIdCache.set(sourceUrl, doc._id)
+      return doc?._id || null
+    }
+    const onCandidate = candidate => serialized(async () => {
+      const pageId = await resolvePageId(candidate.sourceUrl)
+      return persistCandidate({ CandidateRecordModel: this.CandidateRecord, ScanPageModel: this.ScanPage, scanJobId: job._id, candidate, pageId, syncCrm: false })
+    })
+    const onCandidatesBatch = async (candidates, sourceUrl) => {
+      if (!Array.isArray(candidates) || !candidates.length) return { persisted: 0, errors: 0 }
+      return serialized(async () => {
+        const pageId = await resolvePageId(sourceUrl)
+        let persisted = 0
+        let errors = 0
+        for (const candidate of candidates) {
+          if (controller.signal.aborted) break
+          try {
+            if (await persistCandidate({ CandidateRecordModel: this.CandidateRecord, ScanPageModel: this.ScanPage, scanJobId: job._id, candidate, pageId, syncCrm: false })) {
+              persisted++
+            }
+          } catch {
+            errors++
+          }
+        }
+        return { persisted, errors }
+      })
+    }
     const finalize = async (fresh, status, error, failureReason) => {
       const progress = { ...fresh.progress, stage: status, percent: calculateProgressPercent(fresh.progress, status) }
       const limited = progress.sitemapDiscovery?.truncated || progress.urlQueueTruncated
@@ -353,7 +385,7 @@ export class ScanJobManager {
       job.target = target
       const adapter = getDiscoveryAdapter(config.discoveryAdapter || 'builtin')
       const maxQueuedUrls = config.maxQueuedUrls || Math.min(5000, Math.max(maxPages * 5, 250))
-      await adapter.discover({ siteUrl: target, options: { maxPages, maxDepth, maxQueuedUrls, maxHtmlBytes: 2_000_000, maxSitemapBytes: 5_000_000, sitemapEntries: 20000, sitemapIndexChildren: 100, sitemapSources: 30, concurrency: config.concurrency, requestDelay: config.requestDelay, requestTimeoutMs: config.requestTimeoutMs, sitemapDiscovery: config.sitemapDiscovery, internalLinkCrawling: config.internalLinkCrawling, queryParameterPolicy: config.queryParameterPolicy, allowLocalFixtures: process.env.NODE_ENV === 'test' && process.env.LEADINTEL_ALLOW_LOCAL_FIXTURES === 'true' }, signal: controller.signal, onLog: log, onStage: stage, onMetrics: metrics, onPage, onPagesBatch, onCandidate })
+      await adapter.discover({ siteUrl: target, options: { maxPages, maxDepth, maxQueuedUrls, maxHtmlBytes: 2_000_000, maxSitemapBytes: 5_000_000, sitemapEntries: 20000, sitemapIndexChildren: 100, sitemapSources: 30, concurrency: config.concurrency, requestDelay: config.requestDelay, requestTimeoutMs: config.requestTimeoutMs, sitemapDiscovery: config.sitemapDiscovery, internalLinkCrawling: config.internalLinkCrawling, queryParameterPolicy: config.queryParameterPolicy, allowLocalFixtures: process.env.NODE_ENV === 'test' && process.env.LEADINTEL_ALLOW_LOCAL_FIXTURES === 'true' }, signal: controller.signal, onLog: log, onStage: stage, onMetrics: metrics, onPage, onPagesBatch, onCandidate, onCandidatesBatch })
       await writes
       const fresh = await this.ScanJob.findById(job._id)
       if (fresh) {

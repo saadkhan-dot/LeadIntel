@@ -238,12 +238,17 @@ export async function persistCandidate(args) {
     ScanJobModel = ScanJob,
     scanJobId,
     candidate,
+    pageId: providedPageId,
     syncCrm,
   } = args || {}
 
-  const pageQuery = ScanPageModel.findOne({ scanId: scanJobId, normalizedUrl: candidate.sourceUrl })
-  const page = typeof pageQuery?.select === 'function' ? await pageQuery.select('_id') : await pageQuery
-  if (!page) throw new Error('Candidate source page was not persisted')
+  let resolvedPageId = providedPageId || null
+  if (!resolvedPageId) {
+    const pageQuery = ScanPageModel.findOne({ scanId: scanJobId, normalizedUrl: candidate.sourceUrl })
+    const page = typeof pageQuery?.select === 'function' ? await pageQuery.select('_id') : await pageQuery
+    if (!page) throw new Error('Candidate source page was not persisted')
+    resolvedPageId = page._id
+  }
 
   let existing = typeof CandidateRecordModel.findOne === 'function'
     ? await CandidateRecordModel.findOne({ scanJobId, candidateKey: candidate.candidateKey })
@@ -299,7 +304,7 @@ export async function persistCandidate(args) {
       confidenceScore: score,
       shortlisted: Boolean(candidate.shortlisted),
       scanJobId,
-      pageId: page._id,
+      pageId: resolvedPageId,
     }
     try {
       const result = await CandidateRecordModel.updateOne(
@@ -310,6 +315,10 @@ export async function persistCandidate(args) {
       if (result.upsertedCount > 0) wasInserted = true
     } catch (error) {
       if (error.code !== 11000) throw error
+    }
+    const shouldSyncCrmEarly = syncCrm === true || (syncCrm !== false && args && 'LeadModel' in args)
+    if (wasInserted && !shouldSyncCrmEarly) {
+      return true
     }
     if (typeof CandidateRecordModel.findOne === 'function') {
       existing = await CandidateRecordModel.findOne({ scanJobId, candidateKey: candidate.candidateKey })

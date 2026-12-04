@@ -91,7 +91,7 @@ export function urlPriority(item) {
 }
 
 export class BuiltInDiscoveryAdapter {
-  async discover({ siteUrl, options, signal, onStage, onLog, onPage, onPagesBatch, onMetrics, onCandidate = async () => true }) {
+  async discover({ siteUrl, options, signal, onStage, onLog, onPage, onPagesBatch, onMetrics, onCandidate = async () => true, onCandidatesBatch }) {
     const origin = new URL(siteUrl).origin
     const visited = new Set(), inProgress = new Set(), blocked = new Set(), queued = new Map()
     const limits = { maxHtmlBytes: options.maxHtmlBytes ?? 2_000_000, maxSitemapBytes: options.maxSitemapBytes ?? 5_000_000, maxQueuedUrls: options.maxQueuedUrls ?? options.maxPages }
@@ -341,7 +341,6 @@ export class BuiltInDiscoveryAdapter {
 
           visited.add(item.normalizedUrl)
           await onPage({ ...item, httpStatus: response.status, contentType: response.headers.get('content-type') || '', processingStatus: 'fetched' })
-          await onMetrics({ pagesFetched: 1, urlsProcessed: 1 })
           await onLog(`Fetched page ${item.url} (HTTP ${response.status})`)
           let extractionErrors = 0
           let persistedCandidates = 0
@@ -349,21 +348,27 @@ export class BuiltInDiscoveryAdapter {
           try {
             const { candidates, parsed } = extractCandidates(html, { sourceUrl: item.url, contentType: response.headers.get('content-type') || '', extractedAt: new Date() })
             parsedResult = parsed
-            for (const candidate of candidates) {
-              if (signal.aborted) break
-              try { if (await onCandidate(candidate)) persistedCandidates++ }
-              catch (error) {
-                extractionErrors++
-                await onLog(`Candidate persistence failed for ${new URL(item.url).origin} (${error.name || 'error'}).`)
+            if (onCandidatesBatch) {
+              const res = await onCandidatesBatch(candidates, item.url)
+              persistedCandidates = res.persisted
+              extractionErrors += res.errors
+            } else {
+              for (const candidate of candidates) {
+                if (signal.aborted) break
+                try { if (await onCandidate(candidate)) persistedCandidates++ }
+                catch (error) {
+                  extractionErrors++
+                  await onLog(`Candidate persistence failed for ${new URL(item.url).origin} (${error.name || 'error'}).`)
+                }
               }
             }
             if (signal.aborted) return
-            await onMetrics({ extractionPagesProcessed: 1, candidatesFound: persistedCandidates, extractionErrors })
+            await onMetrics({ pagesFetched: 1, urlsProcessed: 1, extractionPagesProcessed: 1, candidatesFound: persistedCandidates, extractionErrors })
             await onLog(`Extraction processed page ${new URL(item.url).origin}; ${persistedCandidates} candidate(s) saved.`)
           } catch (error) {
             if (signal.aborted) return
             extractionErrors++
-            await onMetrics({ extractionErrors: 1 })
+            await onMetrics({ pagesFetched: 1, urlsProcessed: 1, extractionErrors: 1 })
             await onLog(`Extraction failed for ${new URL(item.url).origin} (${error.name || 'error'}).`)
           }
           if (item.depth < options.maxDepth) {
