@@ -1,5 +1,23 @@
 const NON_PAGE_EXTENSIONS = /\.(?:avif|bmp|css|csv|docx?|eot|gif|ico|jpe?g|js|json|m4a|m4v|mov|mp3|mp4|mpeg|odp|ods|odt|pdf|png|pptx?|rar|rss|svg|tar|ttf|txt|wav|webm|webp|woff2?|xlsx?|zip)$/i
 const TRACKING_PARAMS = /^(?:utm_.+|gclid|fbclid|msclkid|mc_cid|mc_eid)$/i
+const MEDIAWIKI_NAMESPACE_PATTERN = /(?:^|\/)(?:special|category|template|mediawiki|help|file|image|talk|user|user_talk|module|portal|wikipedia|my_wiki|draft|gadget|timedtext)(?::|%3a)/i
+const NON_CONTENT_QUERY_ACTIONS = new Set(['edit', 'history', 'raw', 'purge', 'info', 'submit', 'delete', 'protect', 'watch', 'unwatch'])
+
+export function isIrrelevantSystemUrl(input) {
+  try {
+    const u = new URL(input)
+    const decodedPath = decodeURIComponent(u.pathname)
+    if (MEDIAWIKI_NAMESPACE_PATTERN.test(decodedPath) || MEDIAWIKI_NAMESPACE_PATTERN.test(u.pathname)) return true
+    const titleParam = u.searchParams.get('title') || ''
+    if (MEDIAWIKI_NAMESPACE_PATTERN.test(titleParam)) return true
+    const action = (u.searchParams.get('action') || '').toLowerCase()
+    if (NON_CONTENT_QUERY_ACTIONS.has(action)) return true
+    if (u.searchParams.has('diff') || u.searchParams.has('oldid') || u.searchParams.get('redlink') === '1') return true
+    return false
+  } catch {
+    return false
+  }
+}
 
 export function normalizeUrl(input, base, policy = 'preserve') {
   try {
@@ -17,7 +35,10 @@ export function normalizeUrl(input, base, policy = 'preserve') {
 }
 
 export function isPageUrl(input) {
-  try { const u = new URL(input); return ['http:', 'https:'].includes(u.protocol) && !NON_PAGE_EXTENSIONS.test(u.pathname) }
+  try {
+    const u = new URL(input)
+    return ['http:', 'https:'].includes(u.protocol) && !NON_PAGE_EXTENSIONS.test(u.pathname) && !isIrrelevantSystemUrl(input)
+  }
   catch { return false }
 }
 

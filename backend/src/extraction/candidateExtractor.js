@@ -84,7 +84,7 @@ function normalizeStructured(entity, parsed) {
     if (fields.profile_url) {
       fields.profile_url = normalizeHttpUrl(fields.profile_url, sourceUrl)
     }
-    const hasStrongEvidence = fields.designation || fields.email || fields.phone || fields.linkedin_url || fields.profile_url || fields.company
+    const hasStrongEvidence = fields.designation || fields.email || fields.phone || fields.linkedin_url || fields.profile_url || fields.company || fields.biography
     return hasStrongEvidence && fields.full_name ? makeCandidate('person', fields, provenance, sourceUrl, parsed.extractedAt, 'needs_review') : null
   }
   const orgName = fields.company_name

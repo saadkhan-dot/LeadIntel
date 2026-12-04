@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio'
-import { cleanText, EXTRACTION_VERSION, isValidPersonName, isValidDesignation, normalizePhone, normalizeHttpUrl, normalizeLinkedInUrl, GENERIC_EXCLUSION_PHRASES, GENERIC_HEADING_PATTERNS } from './normalization.js'
+import { cleanText, EXTRACTION_VERSION, isValidPersonName, isValidDesignation, isProfessionalRole, normalizePhone, normalizeHttpUrl, normalizeLinkedInUrl, GENERIC_EXCLUSION_PHRASES, GENERIC_HEADING_PATTERNS } from './normalization.js'
+import { isIrrelevantSystemUrl } from '../discovery/url.js'
 import { extractPersonnelTables } from './tableExtractor.js'
 import { detectDirectoryPage } from './directoryDetector.js'
 
@@ -297,7 +298,7 @@ function extractProfileCards($, root, sourceUrl, entities) {
       const $el = $(el)
       if ($el.is(nameEl) || $el.has(nameEl).length > 0 || nameEl.has($el).length > 0) continue
       // Heading tags that repeat or match the name are not titles
-      if ($el.is('h1, h2, h3, h4, h5, h6') && cleanText($el.text()).toLowerCase() === name.toLowerCase()) continue
+      if ($el.is('h1, h2, h3, h4, h5, h6') && (cleanText($el.text()) || '').toLowerCase() === name.toLowerCase()) continue
       const candidateTitle = cleanText($el.text())
       if (isValidDesignation(candidateTitle, name)) {
         title = candidateTitle
@@ -359,7 +360,7 @@ function extractProfileCards($, root, sourceUrl, entities) {
       card.find('a[href]').each((_, a) => {
         if (profileUrl) return
         const href = $(a).attr('href')
-        const linkText = cleanText($(a).text()).toLowerCase()
+        const linkText = (cleanText($(a).text()) || '').toLowerCase()
         if (/\b(?:view\s*(?:bio|profile|more)|full\s*bio|profile|biography|read\s*more)\b/i.test(linkText) ||
             linkText.includes(name.toLowerCase().split(' ')[0])) {
           const norm = normalizeHttpUrl(href, sourceUrl)
@@ -370,9 +371,16 @@ function extractProfileCards($, root, sourceUrl, entities) {
       })
     }
 
-    if (title || email || phone || linkedinUrl || profileUrl) {
+    const hasStrongEvidence = Boolean(
+      (title && (isProfessionalRole(title) || profileUrl || email || phone || linkedinUrl)) ||
+      email ||
+      phone ||
+      linkedinUrl ||
+      (profileUrl && /\/(?:team|people|staff|leadership|founders?|executives?|bio|profile|members?)\b/i.test(profileUrl))
+    )
+    if (hasStrongEvidence) {
       seenNames.add(name.toLowerCase())
-      const cardScore = (profileUrl ? 1 : 0) + (title ? 1 : 0) + (linkedinUrl ? 1 : 0) + (email || phone ? 1 : 0)
+      const cardScore = (isProfessionalRole(title) ? 2 : title ? 1 : 0) + (email ? 2 : 0) + (phone ? 1 : 0) + (linkedinUrl ? 2 : 0) + (profileUrl ? 1 : 0)
       const score = Math.max(1, Math.min(3, cardScore))
       const fields = {
         full_name: name,
@@ -476,7 +484,7 @@ function extractIndividualBioPage($, root, sourceUrl, entities) {
   try {
     const parsedUrl = new URL(sourceUrl)
     const pathname = parsedUrl.pathname.toLowerCase()
-    const BIO_URL_PATTERN = /\/(?:team|people|staff|leadership|employee|faculty|author|bio|profile|members?|attorneys?|doctors?|speakers?)\/([a-z0-9_-]+)/i
+    const BIO_URL_PATTERN = /\/(?:team|people|staff|leadership|founders?|executives?|directors?|owners?|portfolio|employee|faculty|author|bio|profile|members?|attorneys?|doctors?|speakers?)\/([a-z0-9_-]+)/i
     const match = pathname.match(BIO_URL_PATTERN)
     if (match && match[1]) {
       const slug = match[1].toLowerCase()
@@ -616,7 +624,7 @@ function extractIndividualBioPage($, root, sourceUrl, entities) {
 
   // Check Breadcrumbs
   const breadcrumbText = root.find('[class*="breadcrumb" i], nav[aria-label*="breadcrumb" i]').text()
-  if (/\b(team|people|staff|leadership|faculty|directory|our-team)\b/i.test(breadcrumbText)) {
+  if (/\b(team|people|staff|leadership|founders?|executives?|directors?|faculty|directory|our-team|portfolio)\b/i.test(breadcrumbText)) {
     score += 1
   }
 
@@ -684,6 +692,18 @@ function extractIndividualBioPage($, root, sourceUrl, entities) {
   entities.push({ schemaType: 'Person', candidateType: 'person', fields, provenance, path: '$bio_page' })
 }
 
+function isNonPersonTechnicalPage($, sourceUrl) {
+  if (sourceUrl && isIrrelevantSystemUrl(sourceUrl)) return true
+  const bodyClass = ($('body').attr('class') || '').toLowerCase()
+  if (/\b(?:ns--1|ns-2|ns-3|ns-6|ns-8|ns-10|ns-12|ns-14|action-edit|action-history|mw-specialpage)\b/.test(bodyClass)) {
+    return true
+  }
+  if ($('.mw-specialpager, .mw-trackingcategories, #mw-trackingcategories, .mw-tags-list, .mw-changeslist').length > 0) {
+    return true
+  }
+  return false
+}
+
 export function parseHtmlPage(html, { sourceUrl, contentType = null, extractedAt = new Date() } = {}) {
   const $ = cheerio.load(String(html || ''))
   const meta = selector => cleanText($(selector).first().attr('content'))
@@ -693,16 +713,19 @@ export function parseHtmlPage(html, { sourceUrl, contentType = null, extractedAt
   visible.find('script,style,noscript,svg,nav,footer,aside,blockquote,code,pre,kbd,samp,[role="navigation"],[role="contentinfo"],[class*="comment" i],[id*="comment" i],[class*="testimonial" i]').remove()
   visible.find('br,p,div,li,h1,h2,h3,h4,section,article,address,dt,dd,tr,td,th').prepend(' ').append(' ')
   const visibleText = cleanText(visible.text()) || ''
+  const skipPersonExtraction = isNonPersonTechnicalPage($, sourceUrl)
   const entities = []
-  $('script[type="application/ld+json"]').each((index, element) => {
-    try { addStructuredObjects(JSON.parse($(element).contents().text()), sourceUrl, entities, `$jsonld[${index}]`) }
-    catch { /* A malformed JSON-LD block does not invalidate the HTML page. */ }
-  })
-  extractMicrodata($, visible, sourceUrl, entities)
-  extractMicroformats($, visible, sourceUrl, entities)
-  extractPersonnelTables($, visible, sourceUrl, entities)
-  extractProfileCards($, visible, sourceUrl, entities)
-  extractIndividualBioPage($, visible, sourceUrl, entities)
+  if (!skipPersonExtraction) {
+    $('script[type="application/ld+json"]').each((index, element) => {
+      try { addStructuredObjects(JSON.parse($(element).contents().text()), sourceUrl, entities, `$jsonld[${index}]`) }
+      catch { /* A malformed JSON-LD block does not invalidate the HTML page. */ }
+    })
+    extractMicrodata($, visible, sourceUrl, entities)
+    extractMicroformats($, visible, sourceUrl, entities)
+    extractPersonnelTables($, visible, sourceUrl, entities)
+    extractProfileCards($, visible, sourceUrl, entities)
+    extractIndividualBioPage($, visible, sourceUrl, entities)
+  }
 
   const emails = []
   visible.find('a[href^="mailto:"]').each((_, element) => {
@@ -755,9 +778,9 @@ export function parseHtmlPage(html, { sourceUrl, contentType = null, extractedAt
     if (url) linkedProfiles.push({ value: url, sourceUrl, method: 'semantic_html', evidence: evidence($(element).text() || url) })
   })
   const headings = visible.find('h1,h2,h3').toArray().map(el => cleanText($(el).text())).filter(Boolean).slice(0, 50)
-  const labeledValues = extractLabeledValues($, visible, sourceUrl)
+  const labeledValues = skipPersonExtraction ? [] : extractLabeledValues($, visible, sourceUrl)
   const profileType = (meta('meta[property="og:type"]') || '').toLowerCase()
-  const profileName = [meta('meta[property="profile:first_name"]'), meta('meta[property="profile:last_name"]')].filter(Boolean).join(' ')
+  const profileName = skipPersonExtraction ? '' : [meta('meta[property="profile:first_name"]'), meta('meta[property="profile:last_name"]')].filter(Boolean).join(' ')
   const directory = detectDirectoryPage($, html, sourceUrl, entities)
   return {
     page: {

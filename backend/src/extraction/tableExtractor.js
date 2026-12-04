@@ -4,6 +4,7 @@ import {
   EXTRACTION_VERSION,
   isValidPersonName,
   isValidDesignation,
+  isProfessionalRole,
   normalizeEmail,
   normalizePhone,
   normalizeHttpUrl,
@@ -25,7 +26,8 @@ const HEADER_ROLE_PATTERNS = {
   linkedin: /^(?:linkedin|linkedin\s*profile|social)$/i,
 }
 
-const NON_PERSONNEL_TABLE_PATTERNS = /\b(?:pricing|price|tier|invoice|cart|payment|order|specs|specifications|features|comparison|schedule|timetable|metrics|statistics)\b/i
+const NON_PERSONNEL_TABLE_PATTERNS = /\b(?:pricing|price|tier|invoice|cart|payment|order|specs|specifications|features|comparison|schedule|timetable|metrics|statistics|infobox|wikitable|mw-datatable|mw-tags|trackingcategories|toc|navbox)\b/i
+const PERSONNEL_CONTEXT_PATTERN = /\b(?:team|people|staff|leadership|founders?|executives?|board|faculty|attorneys|directory|contacts|speakers|employees|members?)\b/i
 
 // Check if a header text matches any role
 function classifyColumnHeader(headerText) {
@@ -120,10 +122,16 @@ export function extractPersonnelTables($, root, sourceUrl, entities) {
       const roles = new Set(columnMap.values())
       hasHeaderMapping = roles.has('name') || (roles.has('designation') && (roles.has('email') || roles.has('phone')))
 
-      // If the table has explicit headers but NONE of them are person-related, it is not a personnel table
-      if (headerCells.length >= 3 && roles.size === 0) {
+      // If the table has explicit headers (2+ columns) and NONE of them are person-related, it is not a personnel table
+      if (headerCells.length >= 2 && roles.size === 0) {
         return
       }
+    }
+
+    const tableCaption = cleanText($table.find('caption').text()) || ''
+    const hasPersonnelContext = hasHeaderMapping || PERSONNEL_CONTEXT_PATTERN.test(tableClass) || PERSONNEL_CONTEXT_PATTERN.test(tableCaption)
+    if (!hasPersonnelContext && $table.closest('#mw-content-text, .mw-parser-output').length > 0) {
+      return
     }
 
     // 2. Identify candidate data rows
@@ -301,7 +309,7 @@ export function extractPersonnelTables($, root, sourceUrl, entities) {
         $tr.find('a[href]').each((_, a) => {
           if (profileUrl) return
           const href = $(a).attr('href')
-          const text = cleanText($(a).text()).toLowerCase()
+          const text = (cleanText($(a).text()) || '').toLowerCase()
           if (/\b(?:view|profile|bio|biography|details|page)\b/i.test(text) || text.includes(name.toLowerCase().split(' ')[0])) {
             const norm = normalizeHttpUrl(href, sourceUrl)
             if (norm && !norm.includes('mailto:') && !norm.includes('tel:')) {
@@ -311,7 +319,11 @@ export function extractPersonnelTables($, root, sourceUrl, entities) {
         })
       }
 
-      const hasCorroboratingSignal = Boolean(title || email || phone || linkedinUrl || profileUrl || department)
+      const hasRoleSignal = Boolean(title && isProfessionalRole(title))
+      const hasContactOrSocial = Boolean(email || phone || linkedinUrl)
+      const hasCorroboratingSignal = hasHeaderMapping
+        ? Boolean(title || hasContactOrSocial || profileUrl || department)
+        : Boolean(hasContactOrSocial || (hasPersonnelContext && (title || profileUrl || department)) || hasRoleSignal)
       if (!hasCorroboratingSignal) return
 
       if (seenNames.has(name.toLowerCase())) {
@@ -329,7 +341,7 @@ export function extractPersonnelTables($, root, sourceUrl, entities) {
 
       seenNames.add(name.toLowerCase())
 
-      const tableScore = (profileUrl ? 1 : 0) + (title ? 1 : 0) + (linkedinUrl ? 1 : 0) + (email || phone ? 1 : 0)
+      const tableScore = (hasRoleSignal ? 2 : title ? 1 : 0) + (email ? 2 : 0) + (phone ? 1 : 0) + (linkedinUrl ? 2 : 0) + (profileUrl ? 1 : 0) + (department ? 1 : 0)
       const score = Math.max(1, Math.min(3, tableScore))
       const fields = {
         full_name: name,

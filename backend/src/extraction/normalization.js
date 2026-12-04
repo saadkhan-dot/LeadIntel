@@ -29,7 +29,11 @@ export const GENERIC_EXCLUSION_PHRASES = new Set([
   'submit', 'read more', 'learn more', 'view more', 'click here', 'see more', 'back to top',
   'bio', 'biography', 'profile', 'overview', 'summary', 'background', 'experience', 'education', 'publications',
   'credentials', 'awards', 'achievements', 'career', 'introduction', 'description', 'details', 'contact', 'address',
-  'speaking', 'interviews', 'talks', 'articles'
+  'speaking', 'interviews', 'talks', 'articles',
+  'visual edit', 'visual editor', 'wikieditor', 'content model change', 'upload log', 'official portal',
+  'born', 'died', 'nationality', 'occupation', 'population', 'area', 'capital', 'religion', 'years active',
+  'known for', 'notable works', 'website', 'tag', 'tags', 'category', 'categories', 'template', 'mediawiki',
+  'internet tld', 'largest city', 'drives on', 'anthem', 'founder', 'founders', 'official languages'
 ])
 
 export const GENERIC_HEADING_PATTERNS = [
@@ -49,7 +53,7 @@ const SINGLE_WORD_DEPARTMENT_SET = new Set([
   'blog', 'news', 'events', 'pricing', 'faq', 'faqs', 'disclaimer', 'copyright'
 ])
 
-const ROLE_KEYWORD_PATTERN = /\b(?:director|officer|manager|lead|leader|engineer|head|vp|vice\s+president|president|founder|co-founder|cofounder|chief|ceo|cto|cfo|cmo|coo|cio|ciso|counsel|attorney|lawyer|partner|principal|associate|coordinator|administrator|consultant|specialist|developer|designer|fellow|analyst|strategist|technician|assistant|professor|lecturer|instructor|teacher|chair|chairperson|treasurer|secretary|board\s+member|member|trustee|editor|producer|architect|advisor|adviser|scientist|researcher|representative|agent|advocate|curator|intern|liaison|practitioner|physician|surgeon|nurse|therapist|coach|executive|operator|supervisor|contributor|staff|auditor|recruiter|buyer|clerk|aide|expert|mathematician|statistician|physicist|chemist|biologist|economist|programmer|author|writer|artist|photographer)\b/i
+const ROLE_KEYWORD_PATTERN = /\b(?:director|officer|manager|lead|leader|engineer|head|vp|vice\s+president|president|founder|co-founder|cofounder|owner|co-owner|proprietor|entrepreneur|chief|ceo|cto|cfo|cmo|coo|cio|ciso|counsel|attorney|lawyer|partner|principal|associate|coordinator|administrator|consultant|specialist|developer|designer|fellow|analyst|strategist|technician|assistant|professor|lecturer|instructor|teacher|chair|chairperson|treasurer|secretary|board\s+member|member|trustee|editor|producer|architect|advisor|adviser|scientist|researcher|representative|agent|advocate|curator|intern|liaison|practitioner|physician|surgeon|nurse|therapist|coach|executive|operator|supervisor|contributor|staff|auditor|recruiter|buyer|clerk|aide|expert|mathematician|statistician|physicist|chemist|biologist|economist|programmer|author|writer|artist|photographer)\b/i
 
 export function cleanText(value) {
   if (value == null) return null
@@ -77,6 +81,13 @@ export function isValidPersonName(value) {
     if (parts.some(p => DISALLOWED_NAME_TOKENS.has(p))) return false
   }
 
+  // Reject kebab-case technical identifiers / MediaWiki message keys (e.g. "expansion-depth-exceeded-category")
+  if (/^[a-z0-9]+(?:-[a-z0-9]+){2,}$/.test(name)) return false
+  if (/(?:^|-)(?:category|template|module|formatnum|exceeded|unstrip|wikieditor|visualeditor|tracking|redlink)(?:-|$)/i.test(name)) return false
+
+  // Reject UI notifications / full sentences ending with punctuation
+  if (/[.!?]$/.test(name) && name.split(/\s+/).length >= 4) return false
+
   // Reject generic website navigation, CTAs, headings, legal policies
   if (GENERIC_EXCLUSION_PHRASES.has(lower) || GENERIC_EXCLUSION_PHRASES.has(normalizedPhrase)) return false
   if (GENERIC_HEADING_PATTERNS.some(pat => pat.test(name) || pat.test(normalizedPhrase))) return false
@@ -103,10 +114,16 @@ export function isValidDesignation(value, personName = null) {
   // Reject URLs, emails, phone numbers
   if (/@|https?:|\+?\d{7,}/.test(title)) return false
 
-  // Reject punctuation typical of code, data structures, formulas
-  if (/[{}[\]()<>\/\\|*&=+@#$%^~;:`]/.test(title)) return false
+  // Reject punctuation typical of code, data structures, formulas (allow single '&' in titles like "Founder & CEO")
+  if (/[{}[\]()<>\/\\|*=+@#$%^~;:`]|&&/.test(title)) return false
 
   const lower = title.toLowerCase().replace(/['’.-]/g, '').replace(/\s+/g, ' ').trim()
+
+  // Reject trivial boolean/status/measurement values and full-sentence descriptions
+  if (/^(?:yes|no|true|false|active|inactive|enabled|disabled|none|unknown|n\/a)$/i.test(lower)) return false
+  if (/^\.[a-z]{2,6}$/i.test(title) || /\b(?:km²|sq\s*km|sq\s*mi)\b/i.test(title)) return false
+  if (/^(?:19|20)\d{2}\s*[-–—]\s*(?:present|\d{4})$/i.test(title.trim())) return false
+  if (/[.!?]$/.test(title) && title.split(/\s+/).length > 5) return false
 
   // Reject generic website navigation / headings / technical tokens
   if (GENERIC_EXCLUSION_PHRASES.has(lower) || DISALLOWED_NAME_TOKENS.has(lower)) return false
@@ -138,6 +155,11 @@ export function isValidDesignation(value, personName = null) {
   if (!/[a-zA-Z\u00C0-\u024F]/.test(title)) return false
 
   return true
+}
+
+export function isProfessionalRole(value) {
+  const title = cleanText(value)
+  return Boolean(title && ROLE_KEYWORD_PATTERN.test(title))
 }
 
 export function normalizeName(value) { return cleanText(value) }
