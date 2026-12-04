@@ -2,6 +2,8 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser'
 import { normalizeUrl } from './url.js'
 import { CrawlCancelledError, ResponseLimitError, safeFetch } from './fetch.js'
 
+const PRIORITY_SITEMAP_PATH = /\b(team|about|people|leadership|management|staff|contact|executives|board|faculty|attorneys|employees|directory|our-team|about-us|author|bio|profile|profiles|member|members|speaker|speakers|founder|founders|portfolio)\b/i
+
 const xmlParser = new XMLParser({ ignoreAttributes: false, removeNSPrefix: true, trimValues: true })
 const asArray = value => value == null ? [] : Array.isArray(value) ? value : [value]
 
@@ -59,11 +61,18 @@ export async function discoverSitemaps(siteUrl, { signal, timeoutMs, log = async
           if (signal?.aborted) throw new CrawlCancelledError()
           if (!visited.has(child) && !queue.includes(child)) queue.push(child)
         }
-      } else for (const url of result.urls) {
-        if (signal?.aborted) throw new CrawlCancelledError()
-        if (pages.has(url)) continue
-        if (pages.size >= maxQueuedUrls) { truncated = true; truncationReasons.add('url-queue-limit'); await log(`Sitemap URL queue limit reached (${maxQueuedUrls}); additional page URLs were not retained.`); break }
-        pages.set(url, { url, sourceUrl: sitemapUrl })
+      } else {
+        const prioritizedUrls = [...result.urls].sort((a, b) => {
+          const pa = PRIORITY_SITEMAP_PATH.test(a) ? 1 : 0
+          const pb = PRIORITY_SITEMAP_PATH.test(b) ? 1 : 0
+          return pb - pa
+        })
+        for (const url of prioritizedUrls) {
+          if (signal?.aborted) throw new CrawlCancelledError()
+          if (pages.has(url)) continue
+          if (pages.size >= maxQueuedUrls) { truncated = true; truncationReasons.add('url-queue-limit'); await log(`Sitemap URL queue limit reached (${maxQueuedUrls}); additional page URLs were not retained.`); break }
+          pages.set(url, { url, sourceUrl: sitemapUrl })
+        }
       }
       await log(`Sitemap ${sitemapUrl} discovered ${result.kind === 'urlset' ? result.urls.length : 0} page URLs`)
     } catch (error) {

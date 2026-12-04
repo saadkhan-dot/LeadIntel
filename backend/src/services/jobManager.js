@@ -278,6 +278,41 @@ export class ScanJobManager {
       const result = await this.ScanPage.updateOne({ scanId: job._id, normalizedUrl: record.normalizedUrl }, { $setOnInsert: insert, ...(processingStatus ? { $set: { processingStatus, httpStatus, contentType } } : {}) }, { upsert: true })
       if (result.upsertedCount > 0) await persistProgress({ urlsDiscovered: (Number(progress.urlsDiscovered) || 0) + result.upsertedCount })
     })
+    const onPagesBatch = records => serialized(async () => {
+      if (!Array.isArray(records) || !records.length) return
+      if (typeof this.ScanPage.bulkWrite === 'function') {
+        const ops = records.map(record => {
+          const { processingStatus, httpStatus, contentType, ...discovery } = record
+          const insert = { scanId: job._id, ...discovery, discoveredAt: new Date(), ...(processingStatus ? {} : { processingStatus: 'discovered' }) }
+          return {
+            updateOne: {
+              filter: { scanId: job._id, normalizedUrl: record.normalizedUrl },
+              update: { $setOnInsert: insert, ...(processingStatus ? { $set: { processingStatus, httpStatus, contentType } } : {}) },
+              upsert: true,
+            },
+          }
+        })
+        let upserted = 0
+        try {
+          const result = await this.ScanPage.bulkWrite(ops, { ordered: false })
+          upserted = Number(result?.upsertedCount) || 0
+        } catch (error) {
+          upserted = Number(error?.result?.upsertedCount) || 0
+          if (!error?.writeErrors) throw error
+        }
+        if (upserted > 0) await persistProgress({ urlsDiscovered: (Number(progress.urlsDiscovered) || 0) + upserted })
+        return
+      }
+      let upserted = 0
+      for (const record of records) {
+        if (controller.signal.aborted) break
+        const { processingStatus, httpStatus, contentType, ...discovery } = record
+        const insert = { scanId: job._id, ...discovery, discoveredAt: new Date(), ...(processingStatus ? {} : { processingStatus: 'discovered' }) }
+        const result = await this.ScanPage.updateOne({ scanId: job._id, normalizedUrl: record.normalizedUrl }, { $setOnInsert: insert, ...(processingStatus ? { $set: { processingStatus, httpStatus, contentType } } : {}) }, { upsert: true })
+        upserted += Number(result?.upsertedCount) || 0
+      }
+      if (upserted > 0) await persistProgress({ urlsDiscovered: (Number(progress.urlsDiscovered) || 0) + upserted })
+    })
     const onCandidate = candidate => serialized(() => persistCandidate({ CandidateRecordModel: this.CandidateRecord, ScanPageModel: this.ScanPage, scanJobId: job._id, candidate, syncCrm: false }))
     const finalize = async (fresh, status, error, failureReason) => {
       const progress = { ...fresh.progress, stage: status, percent: calculateProgressPercent(fresh.progress, status) }
@@ -317,7 +352,8 @@ export class ScanJobManager {
       const { maxPages, maxDepth } = validateWorkerConfig(config, job.options || {})
       job.target = target
       const adapter = getDiscoveryAdapter(config.discoveryAdapter || 'builtin')
-      await adapter.discover({ siteUrl: target, options: { maxPages, maxDepth, maxQueuedUrls: config.maxQueuedUrls || Math.max(5000, maxPages * 10), maxHtmlBytes: 2_000_000, maxSitemapBytes: 5_000_000, sitemapEntries: 20000, sitemapIndexChildren: 100, sitemapSources: 30, concurrency: config.concurrency, requestDelay: config.requestDelay, requestTimeoutMs: config.requestTimeoutMs, sitemapDiscovery: config.sitemapDiscovery, internalLinkCrawling: config.internalLinkCrawling, queryParameterPolicy: config.queryParameterPolicy, allowLocalFixtures: process.env.NODE_ENV === 'test' && process.env.LEADINTEL_ALLOW_LOCAL_FIXTURES === 'true' }, signal: controller.signal, onLog: log, onStage: stage, onMetrics: metrics, onPage, onCandidate })
+      const maxQueuedUrls = config.maxQueuedUrls || Math.min(5000, Math.max(maxPages * 5, 250))
+      await adapter.discover({ siteUrl: target, options: { maxPages, maxDepth, maxQueuedUrls, maxHtmlBytes: 2_000_000, maxSitemapBytes: 5_000_000, sitemapEntries: 20000, sitemapIndexChildren: 100, sitemapSources: 30, concurrency: config.concurrency, requestDelay: config.requestDelay, requestTimeoutMs: config.requestTimeoutMs, sitemapDiscovery: config.sitemapDiscovery, internalLinkCrawling: config.internalLinkCrawling, queryParameterPolicy: config.queryParameterPolicy, allowLocalFixtures: process.env.NODE_ENV === 'test' && process.env.LEADINTEL_ALLOW_LOCAL_FIXTURES === 'true' }, signal: controller.signal, onLog: log, onStage: stage, onMetrics: metrics, onPage, onPagesBatch, onCandidate })
       await writes
       const fresh = await this.ScanJob.findById(job._id)
       if (fresh) {

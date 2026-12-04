@@ -44,7 +44,7 @@ export function isTransientError(error) {
   return false
 }
 
-const PROFILE_PATH_PATTERN = /\b(team|about|people|leadership|management|staff|contact|executives|board|faculty|attorneys|employees|directory|our-team|about-us|author|bio|profile|member|members|speaker|speakers)\b/i
+export const PROFILE_PATH_PATTERN = /\b(team|about|people|leadership|management|staff|contact|executives|board|faculty|attorneys|employees|directory|our-team|about-us|author|bio|profile|profiles|member|members|speaker|speakers|founder|founders|portfolio)\b/i
 const PAGINATION_PATTERN = /[?&](?:page|p|paged|pg|offset)=\d+|\/(?:page|p)\/\d+/i
 
 export const CRAWL_PRIORITY = {
@@ -91,7 +91,7 @@ export function urlPriority(item) {
 }
 
 export class BuiltInDiscoveryAdapter {
-  async discover({ siteUrl, options, signal, onStage, onLog, onPage, onMetrics, onCandidate = async () => true }) {
+  async discover({ siteUrl, options, signal, onStage, onLog, onPage, onPagesBatch, onMetrics, onCandidate = async () => true }) {
     const origin = new URL(siteUrl).origin
     const visited = new Set(), inProgress = new Set(), blocked = new Set(), queued = new Map()
     const limits = { maxHtmlBytes: options.maxHtmlBytes ?? 2_000_000, maxSitemapBytes: options.maxSitemapBytes ?? 5_000_000, maxQueuedUrls: options.maxQueuedUrls ?? options.maxPages }
@@ -114,10 +114,10 @@ export class BuiltInDiscoveryAdapter {
         lastRequestAt = Date.now()
       } finally { release() }
     }
-    const add = async (input, { source, sourceUrl, depth, feedMetadata = {} }) => {
+    const enqueueCandidate = (input, { source, sourceUrl, depth, feedMetadata = {} }) => {
       if (signal?.aborted) throw new CrawlCancelledError()
       const url = normalizeUrl(input, siteUrl, policy)
-      if (!url || !isPageUrl(url) || !sameHost(url, siteUrl) || visited.has(url) || blocked.has(url)) return false
+      if (!url || !isPageUrl(url) || !sameHost(url, siteUrl) || visited.has(url) || blocked.has(url)) return { added: null, upgraded: false }
       const priority = calculateUrlPriority({ url, source, depth })
 
       if (queued.has(url)) {
@@ -132,7 +132,7 @@ export class BuiltInDiscoveryAdapter {
           existing.depth = depth
           upgraded = true
         }
-        return upgraded
+        return { added: null, upgraded }
       }
 
       if (queued.size >= limits.maxQueuedUrls) {
@@ -148,15 +148,44 @@ export class BuiltInDiscoveryAdapter {
           queued.delete(minCandidate.normalizedUrl)
         } else {
           queueTruncated = true
-          return false
+          return { added: null, upgraded: false }
         }
       }
 
       const record = { url, normalizedUrl: url, source, sourceUrl: sourceUrl || '', depth, priority, order: ++discoveryOrder, ...feedMetadata }
       queued.set(url, record)
-      await onPage(record)
+      return { added: record, upgraded: false }
+    }
+
+    const add = async (input, meta) => {
+      const { added, upgraded } = enqueueCandidate(input, meta)
+      if (!added) return upgraded
+      await onPage(added)
       await onMetrics({ urlsDiscovered: queued.size })
       return true
+    }
+
+    const addBatch = async (entries, chunkSize = 100) => {
+      const toPersist = []
+      for (const entry of entries) {
+        if (signal?.aborted) throw new CrawlCancelledError()
+        const { added } = enqueueCandidate(entry.url, entry)
+        if (added) toPersist.push(added)
+      }
+      for (let i = 0; i < toPersist.length; i += chunkSize) {
+        if (signal?.aborted) throw new CrawlCancelledError()
+        const slice = toPersist.slice(i, i + chunkSize)
+        if (onPagesBatch) {
+          await onPagesBatch(slice)
+        } else {
+          for (const record of slice) {
+            if (signal?.aborted) throw new CrawlCancelledError()
+            await onPage(record)
+          }
+        }
+        await onMetrics({ urlsDiscovered: queued.size })
+      }
+      return toPersist.length
     }
 
     await onStage('robots')
@@ -178,10 +207,12 @@ export class BuiltInDiscoveryAdapter {
       await onLog(`Sitemap discovery finished: ${maps.pages.length} unique page URLs from ${maps.attempted.length} sitemap sources`)
       if (maps.truncated) await onLog(`Sitemap discovery was incomplete (${maps.truncationReasons.join(', ')}); ${maps.remainingSources} source(s) remain.`)
       await onMetrics({ sitemapDiscovery: { complete: maps.complete, truncated: maps.truncated, sourceLimit: maps.sourceLimit, remainingSources: maps.remainingSources } })
-      for (const page of maps.pages) {
-        if (signal?.aborted) throw new CrawlCancelledError()
-        await add(page.url, { source: 'sitemap', sourceUrl: page.sourceUrl, depth: 0 })
-      }
+      const sortedPages = [...maps.pages].sort((a, b) => {
+        const pa = calculateUrlPriority({ url: a.url, source: 'sitemap', depth: 0 })
+        const pb = calculateUrlPriority({ url: b.url, source: 'sitemap', depth: 0 })
+        return pb - pa
+      })
+      await addBatch(sortedPages.map(page => ({ url: page.url, source: 'sitemap', sourceUrl: page.sourceUrl, depth: 0 })))
     }
 
     if (options.feedDiscovery !== false) {
@@ -338,6 +369,7 @@ export class BuiltInDiscoveryAdapter {
           if (item.depth < options.maxDepth) {
             if (signal.aborted) return
             const $ = cheerio.load(html)
+            const discoveredBatch = []
 
             // 1. Prioritize discovered profile links from extracted candidates
             if (parsedResult?.entities) {
@@ -345,7 +377,7 @@ export class BuiltInDiscoveryAdapter {
                 if (signal.aborted) return
                 const profUrl = entity.fields?.profile_url
                 if (profUrl && sameHost(profUrl, siteUrl) && isPageUrl(profUrl)) {
-                  await add(profUrl, { source: 'profile', sourceUrl: item.url, depth: item.depth + 1 })
+                  discoveredBatch.push({ url: profUrl, source: 'profile', sourceUrl: item.url, depth: item.depth + 1 })
                 }
               }
             }
@@ -358,7 +390,7 @@ export class BuiltInDiscoveryAdapter {
               })
               for (const pagUrl of paginationUrls) {
                 if (signal.aborted) return
-                await add(pagUrl, { source: 'pagination', sourceUrl: item.url, depth: item.depth + 1 })
+                discoveredBatch.push({ url: pagUrl, source: 'pagination', sourceUrl: item.url, depth: item.depth + 1 })
               }
             }
 
@@ -368,8 +400,12 @@ export class BuiltInDiscoveryAdapter {
               const href = $(element).attr('href')
               const discovered = normalizeUrl(href, item.url, policy)
               if (discovered && sameHost(discovered, siteUrl) && isPageUrl(discovered)) {
-                await add(discovered, { source: 'internal-link', sourceUrl: item.url, depth: item.depth + 1 })
+                discoveredBatch.push({ url: discovered, source: 'internal-link', sourceUrl: item.url, depth: item.depth + 1 })
               }
+            }
+
+            if (discoveredBatch.length) {
+              await addBatch(discoveredBatch)
             }
           }
         } finally {
