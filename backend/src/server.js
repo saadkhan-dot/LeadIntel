@@ -17,7 +17,7 @@ import { normalizeWebsite } from './discovery/url.js'
 import { generateCsv } from './utils/csv.js'
 import { normalizeDomain } from './utils/domain.js'
 import { cleanupScanData, resetAllHistoryAndCrmData } from './services/historyCleanup.js'
-import { executeContactExtraction, isCandidateVerified } from './services/contactExtraction.js'
+import { executeContactExtraction, getCandidateVerificationDetails, isCandidateVerified } from './services/contactExtraction.js'
 import { promoteCandidates, promoteSingleCandidate } from './services/crmPromotion.js'
 import { cleanText, normalizeEmail, normalizePhone, normalizeLinkedInUrl, makeWhitespaceFlexibleRegex } from './extraction/normalization.js'
 
@@ -250,7 +250,7 @@ function enrichScanJob(job) {
   return obj
 }
 
-function buildLeadFilter(query = {}) {
+export function buildLeadFilter(query = {}) {
   const filter = {}
   if (query.ids || query.selectedIds) {
     const rawIds = query.ids || query.selectedIds
@@ -264,14 +264,25 @@ function buildLeadFilter(query = {}) {
   if (query.companyId && mongoose.isValidObjectId(query.companyId)) filter.companyId = query.companyId
   if (query.status) filter.status = query.status
 
+  const contactConditions = []
   if (query.hasEmail === 'true' || query.hasEmail === true) {
-    filter.email = { $exists: true, $nin: [null, ''] }
+    contactConditions.push({ email: { $exists: true, $nin: [null, ''] } })
   }
   if (query.hasPhone === 'true' || query.hasPhone === true) {
-    filter.phone = { $exists: true, $nin: [null, ''] }
+    contactConditions.push({ phone: { $exists: true, $nin: [null, ''] } })
   }
   if (query.hasLinkedIn === 'true' || query.hasLinkedIn === true) {
-    filter.linkedinUrl = { $exists: true, $nin: [null, ''] }
+    contactConditions.push({ linkedinUrl: { $exists: true, $nin: [null, ''] } })
+  }
+  if (contactConditions.length === 1) {
+    filter.$and = [...(filter.$and || []), contactConditions[0]]
+  } else if (contactConditions.length > 1) {
+    const contactMatch = String(query.contactMatch || 'or').toLowerCase() === 'and' ? 'and' : 'or'
+    if (contactMatch === 'and') {
+      filter.$and = [...(filter.$and || []), ...contactConditions]
+    } else {
+      filter.$and = [...(filter.$and || []), { $or: contactConditions }]
+    }
   }
   if (query.sourceUrl) {
     filter.sourceUrl = { $regex: String(query.sourceUrl).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' }
@@ -618,31 +629,38 @@ app.get('/api/scans/:id/profiles', asyncRoute(async (req, res) => {
     CandidateRecord.countDocuments(filter),
   ])
 
-  const items = docs.map(c => ({
-    _id: c._id,
-    id: c._id,
-    name: c.fields?.full_name || null,
-    title: c.fields?.designation || null,
-    designation: c.fields?.designation || null,
-    company: c.fields?.company || null,
-    email: c.fields?.email || null,
-    phone: c.fields?.phone || null,
-    profileUrl: c.fields?.profile_url || null,
-    sourceUrl: c.sourceUrl || c.fields?.source_url || null,
-    biography: c.fields?.biography || null,
-    profileImageUrl: c.fields?.profile_image_url || null,
-    linkedinUrl: c.fields?.linkedin_url || null,
-    confidenceScore: c.confidenceScore ?? (c.fields?.score || 1),
-    shortlisted: Boolean(c.shortlisted),
-    promoted: Boolean(c.promoted),
-    leadId: c.leadId || null,
-    extractionStatus: c.extractionStatus || 'candidate',
-    validationStatus: c.validationStatus || 'unverified',
-    classification: isCandidateVerified(c) ? 'verified' : 'unverified',
-    isVerified: isCandidateVerified(c),
-    provenance: c.provenance || [],
-    extractionError: c.fields?.extractionError || null,
-  }))
+  const items = docs.map(c => {
+    const verification = getCandidateVerificationDetails(c)
+    return {
+      _id: c._id,
+      id: c._id,
+      name: c.fields?.full_name || null,
+      title: c.fields?.designation || null,
+      designation: c.fields?.designation || null,
+      company: c.fields?.company || null,
+      email: c.fields?.email || null,
+      phone: c.fields?.phone || null,
+      profileUrl: c.fields?.profile_url || null,
+      sourceUrl: c.sourceUrl || c.fields?.source_url || null,
+      biography: c.fields?.biography || null,
+      profileImageUrl: c.fields?.profile_image_url || null,
+      linkedinUrl: c.fields?.linkedin_url || null,
+      confidenceScore: c.confidenceScore ?? (c.fields?.score || 1),
+      shortlisted: Boolean(c.shortlisted),
+      promoted: Boolean(c.promoted),
+      leadId: c.leadId || null,
+      extractionStatus: c.extractionStatus || 'candidate',
+      validationStatus: c.validationStatus || 'unverified',
+      classification: verification.contactVerified ? 'verified' : 'unverified',
+      isVerified: verification.contactVerified,
+      linkedinFound: verification.linkedinFound,
+      linkedinValid: verification.linkedinValid,
+      identityVerified: verification.identityVerified,
+      verificationReason: verification.verificationReason,
+      provenance: c.provenance || [],
+      extractionError: c.fields?.extractionError || null,
+    }
+  })
 
   res.json({ items, total, limit, skip, counts })
 }))

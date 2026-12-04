@@ -14,6 +14,7 @@ export function LeadsView({ API, request, onSelectCompany }) {
   const [hasEmail, setHasEmail] = useState(false)
   const [hasPhone, setHasPhone] = useState(false)
   const [hasLinkedIn, setHasLinkedIn] = useState(false)
+  const [contactMatch, setContactMatch] = useState('or')
   const [statusFilter, setStatusFilter] = useState('')
   const [entityFilter, setEntityFilter] = useState('')
   const [companyFilter, setCompanyFilter] = useState('')
@@ -70,6 +71,7 @@ export function LeadsView({ API, request, onSelectCompany }) {
         if (hasEmail) qs.set('hasEmail', 'true')
         if (hasPhone) qs.set('hasPhone', 'true')
         if (hasLinkedIn) qs.set('hasLinkedIn', 'true')
+        if (hasEmail || hasPhone || hasLinkedIn) qs.set('contactMatch', contactMatch)
         if (statusFilter) qs.set('status', statusFilter)
         if (entityFilter) qs.set('type', entityFilter)
         if (companyFilter) qs.set('companyId', companyFilter)
@@ -91,7 +93,7 @@ export function LeadsView({ API, request, onSelectCompany }) {
     }
     void fetchLeads()
     return () => { active = false }
-  }, [page, limit, search, sortBy, sortOrder, hasEmail, hasPhone, hasLinkedIn, statusFilter, entityFilter, companyFilter, reloadKey, request])
+  }, [page, limit, search, sortBy, sortOrder, hasEmail, hasPhone, hasLinkedIn, contactMatch, statusFilter, entityFilter, companyFilter, reloadKey, request])
 
   const handleOpenLead = (lead) => {
     setSelectedLead(lead)
@@ -180,6 +182,7 @@ export function LeadsView({ API, request, onSelectCompany }) {
         if (hasEmail) qs.set('hasEmail', 'true')
         if (hasPhone) qs.set('hasPhone', 'true')
         if (hasLinkedIn) qs.set('hasLinkedIn', 'true')
+        if (hasEmail || hasPhone || hasLinkedIn) qs.set('contactMatch', contactMatch)
         if (statusFilter) qs.set('status', statusFilter)
         if (entityFilter) qs.set('type', entityFilter)
         if (companyFilter) qs.set('companyId', companyFilter)
@@ -275,6 +278,17 @@ export function LeadsView({ API, request, onSelectCompany }) {
           </button>
 
           <select
+            aria-label="Contact filter match mode"
+            value={contactMatch}
+            onChange={e => { setContactMatch(e.target.value); setPage(1) }}
+            style={{ height: '30px', border: '1px solid #d0d7de', borderRadius: '14px', padding: '0 8px', fontSize: '11px', background: '#fff' }}
+            title="Match Conditions for Has Email, Has Phone, and Has LinkedIn"
+          >
+            <option value="or">Match: Any selected (OR)</option>
+            <option value="and">Match: All selected (AND)</option>
+          </select>
+
+          <select
             value={entityFilter}
             onChange={e => { setEntityFilter(e.target.value); setPage(1) }}
             style={{ height: '30px', border: '1px solid #d0d7de', borderRadius: '14px', padding: '0 8px', fontSize: '11px', background: '#fff' }}
@@ -309,7 +323,7 @@ export function LeadsView({ API, request, onSelectCompany }) {
             ))}
           </select>
 
-          {(hasEmail || hasPhone || hasLinkedIn || statusFilter || companyFilter || search) && (
+          {(hasEmail || hasPhone || hasLinkedIn || contactMatch !== 'or' || entityFilter || statusFilter || companyFilter || search) && (
             <button
               className="text-button"
               style={{ color: '#c33', fontSize: '11px', padding: '2px 6px' }}
@@ -317,6 +331,8 @@ export function LeadsView({ API, request, onSelectCompany }) {
                 setHasEmail(false)
                 setHasPhone(false)
                 setHasLinkedIn(false)
+                setContactMatch('or')
+                setEntityFilter('')
                 setStatusFilter('')
                 setCompanyFilter('')
                 setSearch('')
@@ -439,7 +455,9 @@ export function LeadsView({ API, request, onSelectCompany }) {
             ) : (
               <tr>
                 <td colSpan="10" style={{ textAlign: 'center', padding: '35px', color: '#88929c' }}>
-                  No leads found matching your search or filters.
+                  {(hasEmail || hasPhone || hasLinkedIn || entityFilter || statusFilter || companyFilter || search)
+                    ? 'No leads found matching your search or filters.'
+                    : 'No CRM leads yet. Discovered profiles remain scan candidates until you select them and click "Add to CRM" in a scan\u2019s Discovered Profiles tab.'}
                 </td>
               </tr>
             )}

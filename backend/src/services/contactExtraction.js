@@ -36,17 +36,58 @@ export function isValidPhoneSyntax(phone) {
  * - Supporting source evidence exists in provenance.
  * - Extraction did not fail.
  */
-export function isCandidateVerified(candidate) {
-  if (!candidate) return false
-  if (candidate.extractionStatus === 'failed') return false
+export function isValidLinkedInUrl(url) {
+  if (!url || typeof url !== 'string') return false
+  const trimmed = url.trim()
+  if (!trimmed) return false
+  const normalized = normalizeLinkedInUrl(trimmed) || trimmed
+  try {
+    const withProtocol = /^https?:\/\//i.test(normalized) ? normalized : `https://${normalized}`
+    const parsed = new URL(withProtocol)
+    if (!['http:', 'https:'].includes(parsed.protocol)) return false
+    const host = parsed.hostname.toLowerCase()
+    if (host !== 'linkedin.com' && !host.endsWith('.linkedin.com')) return false
+    const path = parsed.pathname.replace(/\/+$/, '')
+    return /^\/(in|pub|company|school)\/[^/]+/i.test(path)
+  } catch {
+    return false
+  }
+}
+
+export function getCandidateVerificationDetails(candidate) {
+  if (!candidate) {
+    return {
+      linkedinFound: false,
+      linkedinValid: false,
+      hasVerifiedEmail: false,
+      hasVerifiedPhone: false,
+      contactVerified: false,
+      identityVerified: false,
+      verificationReason: 'No candidate data available',
+    }
+  }
 
   const fields = candidate.fields || {}
   const provenance = Array.isArray(candidate.provenance) ? candidate.provenance : []
+  const rawLinkedInValue = fields.linkedin_url ?? fields.linkedinUrl ?? candidate.linkedinUrl ?? ''
+  const rawLinkedIn = typeof rawLinkedInValue === 'string' ? rawLinkedInValue.trim() : ''
+  const linkedinFound = Boolean(rawLinkedIn)
+  const linkedinValid = linkedinFound && isValidLinkedInUrl(rawLinkedIn)
+
+  if (candidate.extractionStatus === 'failed') {
+    return {
+      linkedinFound,
+      linkedinValid,
+      hasVerifiedEmail: false,
+      hasVerifiedPhone: false,
+      contactVerified: false,
+      identityVerified: false,
+      verificationReason: 'Extraction failed before contact verification',
+    }
+  }
 
   const hasValidEmail = Boolean(fields.email && typeof fields.email === 'string' && isValidEmailSyntax(fields.email))
   const hasValidPhone = Boolean(fields.phone && typeof fields.phone === 'string' && isValidPhoneSyntax(fields.phone))
-
-  if (!hasValidEmail && !hasValidPhone) return false
 
   const hasEmailEvidence = hasValidEmail && provenance.some(
     p => p.fieldName === 'email' && (p.evidence || p.value || p.sourceUrl)
@@ -55,7 +96,42 @@ export function isCandidateVerified(candidate) {
     p => p.fieldName === 'phone' && (p.evidence || p.value || p.sourceUrl)
   )
 
-  return Boolean(hasEmailEvidence || hasPhoneEvidence)
+  const contactVerified = Boolean(hasEmailEvidence || hasPhoneEvidence)
+
+  let verificationReason = 'No email, phone, or valid LinkedIn URL found'
+  if (hasEmailEvidence && hasPhoneEvidence) {
+    verificationReason = linkedinValid
+      ? 'Email and phone formats valid with source page evidence (LinkedIn profile link also available; deliverability and identity not independently verified)'
+      : 'Email and phone formats valid with source page evidence (deliverability and identity not independently verified)'
+  } else if (hasEmailEvidence) {
+    verificationReason = linkedinValid
+      ? 'Email format valid with source page evidence (LinkedIn profile link also available; deliverability and identity not independently verified)'
+      : 'Email format valid with source page evidence (deliverability and identity not independently verified)'
+  } else if (hasPhoneEvidence) {
+    verificationReason = linkedinValid
+      ? 'Phone format valid with source page evidence (LinkedIn profile link also available; ownership and identity not independently verified)'
+      : 'Phone format valid with source page evidence (ownership and identity not independently verified)'
+  } else if (linkedinValid) {
+    verificationReason = 'LinkedIn URL found and format valid, but no email or phone with source evidence; identity not independently verified'
+  } else if (linkedinFound) {
+    verificationReason = 'LinkedIn URL found, but format is invalid and no email or phone with source evidence'
+  } else if (hasValidEmail || hasValidPhone) {
+    verificationReason = 'Contact format valid, but missing source page evidence'
+  }
+
+  return {
+    linkedinFound,
+    linkedinValid,
+    hasVerifiedEmail: Boolean(hasEmailEvidence),
+    hasVerifiedPhone: Boolean(hasPhoneEvidence),
+    contactVerified,
+    identityVerified: false,
+    verificationReason,
+  }
+}
+
+export function isCandidateVerified(candidate) {
+  return getCandidateVerificationDetails(candidate).contactVerified
 }
 
 export function getCandidateClassification(candidate) {

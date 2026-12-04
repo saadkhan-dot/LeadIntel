@@ -1427,6 +1427,9 @@ function ScanResults({ scanId }) {
 
       {tab === 'discovered' ? (
         <>
+          <div style={{ fontSize: '11.5px', color: '#42526e', background: '#f4f7fa', border: '1px solid #dfe6ee', borderRadius: '6px', padding: '8px 12px', marginBottom: '12px' }}>
+            <strong>Scan Candidates:</strong> Discovered profiles remain here for review and verification. Select profiles and click <strong>Add to CRM</strong> to promote them into the Leads CRM.
+          </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '14px', borderBottom: '1px solid #edf0f2', paddingBottom: '12px' }}>
             {/* Classification & Filter Tabs */}
             <div className="filter-pills" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
@@ -1694,16 +1697,34 @@ function ScanResults({ scanId }) {
                           </div>
                         </td>
                         <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                            {candidate.classification === 'verified' || candidate.isVerified ? (
-                              <span className="page-status fetched" style={{ fontSize: '9px', background: '#eaf4ee', color: '#24534a', fontWeight: 'bold', border: '1px solid #c2e2cf' }}>
-                                ✓ Verified
-                              </span>
-                            ) : (
-                              <span className="page-status blocked" style={{ fontSize: '9px', background: '#fff9db', color: '#8f6b00', fontWeight: 'bold', border: '1px solid #ffe066' }}>
-                                ⚠ Unverified
-                              </span>
-                            )}
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                              {candidate.classification === 'verified' || candidate.isVerified ? (
+                                <span className="page-status fetched" style={{ fontSize: '9px', background: '#eaf4ee', color: '#24534a', fontWeight: 'bold', border: '1px solid #c2e2cf' }}>
+                                  ✓ Verified
+                                </span>
+                              ) : (
+                                <>
+                                  {candidate.linkedinValid && (
+                                    <span className="page-status" style={{ fontSize: '9px', background: '#eef6ff', color: '#0a66c2', fontWeight: 'bold', border: '1px solid #b6d8ff' }}>
+                                      in LinkedIn Available
+                                    </span>
+                                  )}
+                                  <span className="page-status blocked" style={{ fontSize: '9px', background: '#fff9db', color: '#8f6b00', fontWeight: 'bold', border: '1px solid #ffe066' }}>
+                                    {candidate.linkedinValid ? '⚠ Contact Unverified' : '⚠ Unverified'}
+                                  </span>
+                                </>
+                              )}
+                            <span style={{ fontSize: '10.5px', color: '#5e6c84', lineHeight: '1.3', width: '100%' }}>
+                              {candidate.verificationReason || (
+                                candidate.classification === 'verified' || candidate.isVerified
+                                  ? 'Contact format valid with source page evidence; deliverability and identity not independently verified'
+                                  : candidate.linkedinValid
+                                    ? 'LinkedIn URL found and format valid, but no email or phone with source evidence; identity not independently verified'
+                                    : 'No email, phone, or valid LinkedIn URL found'
+                              )}
+                            </span>
+                            </div>
                             <span style={{
                               display: 'inline-flex',
                               alignItems: 'center',
