@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
-import { preferNewerJob } from './jobSnapshot.js'
+import { selectMonitorJob } from './jobSnapshot.js'
 import { HistoryView } from './components/HistoryView.jsx'
 import { LeadsView } from './components/LeadsView.jsx'
 import { CompaniesView } from './components/CompaniesView.jsx'
@@ -147,15 +147,7 @@ function App() {
           if (!stopped) {
             setQueue(qData)
             setScans(allJobs)
-            if (activeId) {
-              const current = allJobs.find(j => j._id === activeId) || qData.active
-              if (current) setActive(old => preferNewerJob(old, current))
-            } else if (qData.active) {
-              setActive(qData.active)
-            } else if (allJobs.length) {
-              const pendingOrFirst = allJobs.find(j => ['queued', 'running', 'cancelling'].includes(j.status)) || allJobs[0]
-              setActive(pendingOrFirst)
-            }
+            setActive(old => selectMonitorJob(old, qData.active, allJobs))
             shouldPoll = Boolean(qData.active || qData.totalQueued > 0 || allJobs.some(j => ['queued', 'running', 'cancelling'].includes(j.status)))
           }
         } else if (page === 'Settings') {
@@ -209,6 +201,9 @@ function App() {
           }),
         })
         setBatchText('')
+        if (res.created?.length) {
+          setActive(old => (!old || ['completed', 'failed', 'cancelled'].includes(old.status)) ? res.created[0] : old)
+        }
         setNotice(`Batch scan submitted: ${res.totalCreated} website(s) queued for discovery.`)
         setScannerSubtab('monitor')
       } catch (e) { setError(e.message) }
